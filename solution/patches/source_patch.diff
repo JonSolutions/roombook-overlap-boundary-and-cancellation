@@ -1,0 +1,121 @@
+diff --git a/backend/server.js b/backend/server.js
+index f6a8741..c9c1b7f 100644
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -37,7 +37,10 @@ app.post('/api/rooms', (req, res) => {
+ });
+ 
+ app.delete('/api/rooms/:id', (req, res) => {
+-  const id = req.params.id;
++  const id = Number(req.params.id);
++  if (!Number.isInteger(id)) {
++    return res.status(400).json({ error: 'room id must be an integer' });
++  }
+   const removed = store.deleteRoom(id);
+   if (!removed) {
+     return res.status(404).json({ error: `no room with id ${id}` });
+diff --git a/backend/store.js b/backend/store.js
+index 30d10b1..59e0dd0 100644
+--- a/backend/store.js
++++ b/backend/store.js
+@@ -78,7 +78,7 @@ function findBooking(id) {
+  * room can coexist.
+  */
+ function rangesOverlap(aStart, aEnd, bStart, bEnd) {
+-  return aStart <= bEnd && bStart <= aEnd;
++  return aStart < bEnd && bStart < aEnd;
+ }
+ 
+ /**
+@@ -93,6 +93,7 @@ function findConflict(roomId, startMs, endMs, excludeBookingId) {
+     bookings.find(
+       (b) =>
+         b.room_id === roomId &&
++        !b.cancelled &&
+         b.id !== excludeBookingId &&
+         rangesOverlap(startMs, endMs, new Date(b.start_time).getTime(), new Date(b.end_time).getTime())
+     ) || null
+diff --git a/frontend/src/App.css b/frontend/src/App.css
+index c543aa6..14f933f 100644
+--- a/frontend/src/App.css
++++ b/frontend/src/App.css
+@@ -192,14 +192,6 @@ button:disabled {
+   font-size: 0.9rem;
+ }
+ 
+-.booking-item__title {
+-  max-width: 70px;
+-  overflow: hidden;
+-  white-space: nowrap;
+-  text-overflow: ellipsis;
+-  display: inline-block;
+-}
+-
+ .booking-item__room {
+   color: var(--accent);
+   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+diff --git a/frontend/src/App.js b/frontend/src/App.js
+index c9a8e26..891da82 100644
+--- a/frontend/src/App.js
++++ b/frontend/src/App.js
+@@ -21,6 +21,17 @@ export default function App() {
+   const [personName, setPersonName] = useState('');
+   const [roomName, setRoomName] = useState('');
+ 
++  // A plain boolean state update alone isn't enough to stop a second click
++  // that lands before React has re-rendered the disabled button, since both
++  // click handlers can start running before either state update flushes.
++  // The ref is checked synchronously, before any await, so it blocks a
++  // second submission regardless of render timing. Unlike bookings, room
++  // creation has no domain-level conflict check to fall back on -- two
++  // rooms can freely share the same name -- so this guard is the only
++  // thing standing between a fast double-click and two identical rooms.
++  const isSubmittingRoomRef = useRef(false);
++  const [isSubmittingRoom, setIsSubmittingRoom] = useState(false);
++
+   const [title, setTitle] = useState('');
+   const [roomId, setRoomId] = useState('');
+   const [bookedBy, setBookedBy] = useState('');
+@@ -65,15 +76,21 @@ export default function App() {
+ 
+   async function handleAddRoom(e) {
+     e.preventDefault();
++    if (isSubmittingRoomRef.current) return;
+     setError('');
+     const name = roomName.trim();
+     if (!name) return;
++    isSubmittingRoomRef.current = true;
++    setIsSubmittingRoom(true);
+     try {
+       await api.createRoom(name);
+       setRoomName('');
+       await fetchRooms();
+     } catch (err) {
+       setError(err.message);
++    } finally {
++      isSubmittingRoomRef.current = false;
++      setIsSubmittingRoom(false);
+     }
+   }
+ 
+@@ -108,6 +125,9 @@ export default function App() {
+       setTitle('');
+       setStartTime('');
+       setEndTime('');
++      // A new booking affects what the room's schedule shows, not just the
++      // raw booking list, so both are refreshed together.
++      await fetchBookings();
+     } catch (err) {
+       setError(err.message);
+     } finally {
+@@ -179,7 +199,9 @@ export default function App() {
+               onChange={(e) => setRoomName(e.target.value)}
+               data-testid="room-name-input"
+             />
+-            <button type="submit">Add</button>
++            <button type="submit" disabled={isSubmittingRoom}>
++              Add
++            </button>
+           </form>
+ 
+           <h2>Book a room</h2>
